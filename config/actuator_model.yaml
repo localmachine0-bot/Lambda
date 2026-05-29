@@ -1,0 +1,20 @@
+# Actuator Physical Models
+
+propulsion:
+  motor_type: "BLDC 82xx (500W)" 
+  propeller: "22-inch"
+  thrust_coefficient_kt: 0.1342 # (추정치 예시, 풍동/해석에 따라 갱신)
+  torque_coefficient_kq: 0.0155
+  rpm_limits:
+    min_idle_rpm: 500
+    max_thrust_rpm: 6500
+
+tilt_mechanism:
+  type: "5W BLDC + Worm Gear Box" 
+  actuator_voltage: 56.0 # 56V ODEC 기준 [1]
+  max_tilt_speed_deg_per_sec: 300.0 # 고속 웜기어 세팅 기준
+  back_drivability: false # 웜기어 셀프 락킹(Self-locking) 특성 반영
+
+regen_model:
+  windmilling_efficiency: 0.35 # 음의 항력 발생 시 발전 회수 효율
+  max_regen_current_amp: -10.0 # 배터리 충전 허용 한도

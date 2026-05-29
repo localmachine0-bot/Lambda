@@ -1,0 +1,24 @@
+# 25kg Payload Class Safety & Hardware Limits
+
+angle_limits:
+  tilt_min_deg: 0    # 고정익 순항
+  tilt_max_deg: 90   # 수직 이착륙
+  tilt_half_deg: 45  # 자이로콥터 모드 (오토로테이션) [5]
+
+electrical_limits:
+  buffer_battery:
+    type: "6S 8000mAh 95C"
+    max_voltage: 25.2 # 4.2V * 6
+    min_voltage: 19.8 # 3.3V * 6 (Cut-off)
+    max_discharge_current: 760.0 # 8000mAh * 95C
+  generator:
+    type: "4.5kW 2-stroke + 10100 BLDC"
+    max_output_voltage: 84.0 # 84V 100A VESC 기준 [1]
+    max_output_current: 100.0
+  motor:
+    max_power_watt: 500 # 500W 82xx BLDC [1]
+    max_current_amp: 25.0 # (500W / ~20V 기준)
+
+timeouts:
+  tilt_actuator_timeout_ms: 1000 # 틸팅 이상 시 응답 대기 한계
+  motor_loss_detection_ms: 10 # 1ms 이내 스위칭을 위한 초고속 감지 [11]

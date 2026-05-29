@@ -1,0 +1,30 @@
+# Mode Transition & Fail-safe Rules
+
+transitions:
+  vtol_to_cruise:
+    type: "asynchronous" # 비동기 틸팅 [6]
+    sequence:
+      step_1:
+        inner: {action: "tilt_to_0", phase: "thrust"}
+        outer: {action: "hold_90", phase: "thrust", control: "maintain_attitude"}
+      step_2:
+        condition: "forward_airspeed >= transition_min_speed"
+        inner: {action: "hold_0", control: "forward_thrust_secured"}
+        outer: {action: "tilt_to_0", phase: "thrust"}
+
+safety_fallbacks:
+  single_motor_failure:
+    trigger: "motor_rpm_error || over_current"
+    action: "switch_to_6_axis_matrix" # 6축 대칭 복원 매트릭스 교체 [10]
+    sequence:
+      - "identify_failed_motor(e.g., M1)"
+      - "force_shutdown_opposite_motor(e.g., M8)"
+      - "load_6_axis_reduced_dimension_matrix"
+      - "execute_STOL_landing_with_blown_wing" # 무리한 VTOL 대신 STOL 착륙 [10]
+  total_power_loss:
+    trigger: "battery_and_generator_failure"
+    action: "switch_to_glider_mode" # 차동 항력 3축 제어 매트릭스로 스위칭 [10]
+    sequence:
+      - "cut_all_active_thrust"
+      - "set_all_rotors_to_windmilling_phase"
+      - "control_attitude_via_negative_drag_difference"
