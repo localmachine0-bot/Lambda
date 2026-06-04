@@ -1,14 +1,11 @@
-from src.aero_table import AeroTable
+"""
+Controller Module
 
+Main entry point for control logic.
+"""
 
-class LambdaController:
-    """Initial implementation of the Lambda Upper Controller."""
+from src.controller.throttle_mapper import ThrottleMapper
 
-    def __init__(self, aero_table: AeroTable):
-        self.aero_table = aero_table
-
-    def calculate_control(self):
-        """Placeholder for control calculation logic."""
-        # TODO: Implement F_req(V) and M_req calculation
-        # TODO: Implement motor mixing (MMA) using Active_Matrix_ID
-        return {}
+def create_controller(max_thrust=10.0, moment_gain=1.0):
+    """Factory function to create a ThrottleMapper instance."""
+    return ThrottleMapper(max_thrust=max_thrust, moment_gain=moment_gain)
