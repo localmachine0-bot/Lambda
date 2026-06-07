@@ -1,4 +1,5 @@
-from backend.app import app, bridge
+from backend.app import app
+from backend.core.bridge import bridge
 
 
 @app.on_event("shutdown")

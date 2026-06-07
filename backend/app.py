@@ -1,11 +1,11 @@
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, AsyncGenerator
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from backend.core.bridge import bridge
 from backend.domain.models import FlightMode
-from backend.domain.pixhawk_bridge import DummyPixhawkBridge
 from backend.routers import sessions, tasks
 
 # Create the FastAPI app
@@ -20,12 +20,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Create the single DummyPixhawkBridge instance
-bridge: DummyPixhawkBridge = DummyPixhawkBridge()
-
 
 @asynccontextmanager
-async def lifespan(app_instance: FastAPI) -> Any:
+async def lifespan(app_instance: FastAPI) -> AsyncGenerator[Any, None]:
     """Manage startup and shutdown events."""
     bridge.start()
     yield

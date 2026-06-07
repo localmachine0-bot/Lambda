@@ -4,93 +4,189 @@ from backend.domain.models import FlightMode
 from backend.domain.pixhawk_bridge import DummyPixhawkBridge
 
 
-@pytest.fixture
-def bridge() -> DummyPixhawkBridge:
-    """Create a DummyPixhawkBridge instance for testing."""
-    return DummyPixhawkBridge(num_rotors=8)
+class TestAsyncTiltTransition:
+    """Tests for the Asynchronous Tilt Transition Mode."""
 
+    @pytest.fixture
+    def bridge(self) -> DummyPixhawkBridge:
+        """Create a DummyPixhawkBridge instance for testing."""
+        return DummyPixhawkBridge(num_rotors=8)
 
-def test_initial_state_is_multicopter(bridge: DummyPixhawkBridge) -> None:
-    """Test that the initial state is MULTICOPTER."""
-    assert bridge.current_mode == FlightMode.MULTICOPTER
-    telemetry = bridge.get_telemetry()
-    assert telemetry.current_mode == FlightMode.MULTICOPTER
+    def test_async_tilt_transition_starts(self, bridge: DummyPixhawkBridge) -> None:
+        """Test that switching to ASYNC_TILT_TRANSITION mode sets correct initial targets."""
+        # Start in MULTICOPTER mode (all tilts = 90.0)
+        assert bridge.set_mode(FlightMode.MULTICOPTER)
+        telemetry = bridge.get_telemetry()
+        assert telemetry.current_mode == FlightMode.MULTICOPTER
 
+        # Switch to ASYNC_TILT_TRANSITION mode
+        assert bridge.set_mode(FlightMode.ASYNC_TILT_TRANSITION)
+        telemetry = bridge.get_telemetry()
+        assert telemetry.current_mode == FlightMode.ASYNC_TILT_TRANSITION
+        assert bridge.transition_state == "INNER_TILT_FORWARD"
 
-def test_set_mode_to_async_tilt_transition(bridge: DummyPixhawkBridge) -> None:
-    """Test setting the mode to ASYNC_TILT_TRANSITION."""
-    assert bridge.set_mode(FlightMode.ASYNC_TILT_TRANSITION)
-    assert bridge.current_mode == FlightMode.ASYNC_TILT_TRANSITION
-    telemetry = bridge.get_telemetry()
-    assert telemetry.current_mode == FlightMode.ASYNC_TILT_TRANSITION
+        # Check target tilts: outer stays at 90, inner goes to 0
+        for rotor in telemetry.rotor_states:
+            if rotor.rotor_id in (0, 1, 6, 7):
+                assert rotor.target_tilt == 90.0
+                assert rotor.current_tilt == 90.0
+            else:
+                assert rotor.target_tilt == 0.0
+                assert rotor.current_tilt == 90.0
 
+    def test_async_tilt_transition_progress(self, bridge: DummyPixhawkBridge) -> None:
+        """Test that tilt angles progress through all stages: Inner Tilt -> Airspeed Buildup -> Outer Tilt -> Fixed-Wing."""
+        bridge._test_seed = 42
 
-def test_async_tilt_transition_rotor_states(bridge: DummyPixhawkBridge) -> None:
-    """Test that rotor states are updated correctly for ASYNC_TILT_TRANSITION."""
-    bridge.set_mode(FlightMode.ASYNC_TILT_TRANSITION)
-    telemetry = bridge.get_telemetry()
+        # 1. Start in MULTICOPTER
+        assert bridge.set_mode(FlightMode.MULTICOPTER)
 
-    # All rotors should have target_tilt of 90.0
-    for rotor in telemetry.rotor_states:
-        assert rotor.target_tilt == 90.0
-        # Initial current_tilt should be 0.0 (from multicopter mode)
-        assert rotor.current_tilt == 0.0
-        # Thrust should be maintained
-        assert rotor.thrust == 1.0 / 8
+        # 2. Switch to ASYNC_TILT_TRANSITION
+        assert bridge.set_mode(FlightMode.ASYNC_TILT_TRANSITION)
+        assert bridge.transition_state == "INNER_TILT_FORWARD"
 
+        # Step until INNER_TILT_FORWARD completes
+        # Inner tilts ramp down from 90 to 0. Outer stays at 90.
+        for _ in range(50):
+            bridge.step()
+            if bridge.transition_state != "INNER_TILT_FORWARD":
+                break
 
-def test_async_tilt_transition_progress(bridge: DummyPixhawkBridge) -> None:
-    """Test that tilt angles progress towards target during ASYNC_TILT_TRANSITION."""
-    bridge.set_mode(FlightMode.ASYNC_TILT_TRANSITION)
-    bridge._test_seed = 42  # Set seed for deterministic behavior
+        assert bridge.transition_state == "AIRSPEED_BUILDUP"
+        telemetry = bridge.get_telemetry()
+        for r in telemetry.rotor_states:
+            if r.rotor_id in (2, 3, 4, 5):
+                assert r.current_tilt == 0.0
+            else:
+                assert r.current_tilt == 90.0
 
-    # Step the simulation multiple times to allow tilt transition
-    for _ in range(100):
+        # Step until AIRSPEED_BUILDUP completes (airspeed builds to 15.0)
+        for _ in range(20):
+            bridge.step()
+            if bridge.transition_state != "AIRSPEED_BUILDUP":
+                break
+
+        assert bridge.transition_state == "OUTER_TILT_FORWARD"
+        assert bridge.telemetry.airspeed >= 15.0
+
+        # Step until OUTER_TILT_FORWARD completes (outer tilts ramp to 0)
+        # and it locks into FIXED_WING mode.
+        for _ in range(50):
+            bridge.step()
+            if bridge.current_mode == FlightMode.FIXED_WING:
+                break
+
+        assert bridge.current_mode == FlightMode.FIXED_WING
+        telemetry = bridge.get_telemetry()
+        for r in telemetry.rotor_states:
+            assert r.current_tilt == 0.0
+            assert r.tilt == 0.0
+
+    def test_async_tilt_transition_safety(self, bridge: DummyPixhawkBridge) -> None:
+        """Test that safety checks do not block ASYNC_TILT_TRANSITION mode."""
+        bridge._test_seed = 42
+        assert bridge.set_mode(FlightMode.MULTICOPTER)
+        assert bridge.set_mode(FlightMode.ASYNC_TILT_TRANSITION)
+
+        safety_status = bridge.get_safety_status()
+        assert not safety_status.failsafe_active, "Failsafe should not be active during transition"
+        assert not safety_status.tilt_mismatch_detected, "Tilt mismatch should not be detected during transition"
+
+    def test_async_tilt_transition_abort(self, bridge: DummyPixhawkBridge) -> None:
+        """Test that transition aborts back to MULTICOPTER if failsafe triggers."""
+        bridge._test_seed = 42
+        assert bridge.set_mode(FlightMode.MULTICOPTER)
+        assert bridge.set_mode(FlightMode.ASYNC_TILT_TRANSITION)
+
+        # Trigger altitude limit failure
+        bridge._telemetry_override = True
+        bridge.telemetry = bridge.telemetry.model_copy(update={"altitude": 150.0})
+
+        # Step once to run safety and trigger abort
         bridge.step()
+        assert bridge.transition_state == "ABORT_TO_HOVER"
 
-    telemetry = bridge.get_telemetry()
+        # Step until it transitions back to MULTICOPTER
+        for _ in range(50):
+            bridge.step()
+            if bridge.current_mode == FlightMode.MULTICOPTER:
+                break
 
-    # After many steps, all rotors should have reached 90.0 degrees
-    for rotor in telemetry.rotor_states:
-        assert rotor.current_tilt == 90.0
-        assert rotor.tilt == 90.0
+        assert bridge.current_mode == FlightMode.MULTICOPTER
+        telemetry = bridge.get_telemetry()
+        for r in telemetry.rotor_states:
+            assert r.current_tilt == 90.0
 
+    def test_async_tilt_transition_timeout(self, bridge: DummyPixhawkBridge) -> None:
+        """Test that transition timeout (transition_steps > 150) triggers ABORT_TO_HOVER."""
+        bridge._test_seed = 42
+        assert bridge.set_mode(FlightMode.MULTICOPTER)
+        assert bridge.set_mode(FlightMode.ASYNC_TILT_TRANSITION)
 
-def test_async_tilt_transition_safety_no_mismatch(bridge: DummyPixhawkBridge) -> None:
-    """Test that tilt mismatch is not detected during ASYNC_TILT_TRANSITION."""
-    bridge.set_mode(FlightMode.ASYNC_TILT_TRANSITION)
-    bridge._test_seed = 42
+        # Manually set transition_steps to 150 to trigger timeout on next step
+        bridge.transition_steps = 150
 
-    # Step the simulation a few times to create tilt mismatch
-    for _ in range(10):
+        # Step once to trigger timeout check
         bridge.step()
+        assert bridge.transition_state == "ABORT_TO_HOVER"
 
-    safety_status = bridge.get_safety_status()
-    # Tilt mismatch should not be detected during transition
-    assert not safety_status.tilt_mismatch_detected
-    # Failsafe should not be active due to tilt mismatch
-    assert not safety_status.failsafe_active
+        # Step until it transitions back to MULTICOPTER
+        for _ in range(50):
+            bridge.step()
+            if bridge.current_mode == FlightMode.MULTICOPTER:
+                break
 
+        assert bridge.current_mode == FlightMode.MULTICOPTER
+        telemetry = bridge.get_telemetry()
+        for r in telemetry.rotor_states:
+            assert r.current_tilt == 90.0
 
-def test_async_tilt_transition_to_fixed_wing(bridge: DummyPixhawkBridge) -> None:
-    """Test transitioning from ASYNC_TILT_TRANSITION to FIXED_WING."""
-    bridge.set_mode(FlightMode.ASYNC_TILT_TRANSITION)
-    bridge._test_seed = 42
+    def test_async_tilt_transition_resets_telemetry_override(self, bridge: DummyPixhawkBridge) -> None:
+        """Test that transition to FIXED_WING mode correctly resets the _telemetry_override flag."""
+        bridge._test_seed = 42
+        assert bridge.set_mode(FlightMode.MULTICOPTER)
+        assert bridge.set_mode(FlightMode.ASYNC_TILT_TRANSITION)
 
-    # Complete the transition
-    for _ in range(100):
+        # Manually set _telemetry_override to True to simulate a previous override
+        bridge._telemetry_override = True
+
+        # Step through the transition to FIXED_WING
+        for _ in range(100):
+            bridge.step()
+            if bridge.current_mode == FlightMode.FIXED_WING:
+                break
+
+        assert bridge.current_mode == FlightMode.FIXED_WING
+        # Verify that _telemetry_override is reset to False
+        assert bridge._telemetry_override is False, "_telemetry_override should be reset after transition to FIXED_WING"
+
+    def test_async_tilt_transition_boundary_safety_abort(self, bridge: DummyPixhawkBridge) -> None:
+        """Test that safety violation at boundary of state transition triggers abort."""
+        bridge._test_seed = 42
+        assert bridge.set_mode(FlightMode.MULTICOPTER)
+        assert bridge.set_mode(FlightMode.ASYNC_TILT_TRANSITION)
+
+        # Step until AIRSPEED_BUILDUP state
+        for _ in range(50):
+            bridge.step()
+            if bridge.transition_state == "AIRSPEED_BUILDUP":
+                break
+
+        # Trigger altitude limit failure during AIRSPEED_BUILDUP
+        bridge._telemetry_override = True
+        bridge.telemetry = bridge.telemetry.model_copy(update={"altitude": 150.0})
+
+        # Step once to run safety and trigger abort
         bridge.step()
+        assert bridge.transition_state == "ABORT_TO_HOVER"
 
-    # Now transition to FIXED_WING
-    assert bridge.set_mode(FlightMode.FIXED_WING)
-    assert bridge.current_mode == FlightMode.FIXED_WING
+        # Step until it transitions back to MULTICOPTER
+        for _ in range(50):
+            bridge.step()
+            if bridge.current_mode == FlightMode.MULTICOPTER:
+                break
 
-    telemetry = bridge.get_telemetry()
-    # In FIXED_WING, half rotors should be at 90.0 with thrust, half at 90.0 with 0 thrust
-    half_rotors = bridge.num_rotors // 2
-    for i, rotor in enumerate(telemetry.rotor_states):
-        assert rotor.tilt == 90.0
-        if i < half_rotors:
-            assert rotor.thrust == 1.0 / half_rotors
-        else:
-            assert rotor.thrust == 0.0
+        assert bridge.current_mode == FlightMode.MULTICOPTER
+        telemetry = bridge.get_telemetry()
+        for r in telemetry.rotor_states:
+            assert r.current_tilt == 90.0

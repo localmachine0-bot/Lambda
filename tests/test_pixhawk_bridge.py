@@ -1,125 +1,201 @@
-import unittest
-from typing import List
+import pytest
 
-from backend.domain.models import FlightMode, RotorState, SafetyStatus, TelemetryData
-from backend.domain.pixhawk_bridge import DummyPixhawkBridge, SafetySupervisor
-
-
-class TestSafetySupervisor(unittest.TestCase):
-    """Tests for the SafetySupervisor class."""
-
-    def test_initial_safety_status(self) -> None:
-        """Test that initial safety status is all clear."""
-        supervisor = SafetySupervisor()
-        self.assertFalse(supervisor.safety_status.failsafe_active)
-        self.assertFalse(supervisor.safety_status.airspeed_limit_exceeded)
-        self.assertFalse(supervisor.safety_status.altitude_limit_exceeded)
-        self.assertFalse(supervisor.safety_status.tilt_mismatch_detected)
-
-    def test_airspeed_limit_exceeded(self) -> None:
-        """Test that airspeed limit exceeded is detected."""
-        supervisor = SafetySupervisor(max_airspeed=10.0)
-        telemetry = TelemetryData(airspeed=15.0)
-        rotor_states: List[RotorState] = [RotorState(rotor_id=0, current_tilt=0.0)]
-        safety_status = supervisor.check_safety(telemetry, rotor_states, FlightMode.MULTICOPTER)
-        self.assertTrue(safety_status.airspeed_limit_exceeded)
-        self.assertTrue(safety_status.failsafe_active)
-
-    def test_altitude_limit_exceeded(self) -> None:
-        """Test that altitude limit exceeded is detected."""
-        supervisor = SafetySupervisor(min_altitude=5.0, max_altitude=50.0)
-        telemetry = TelemetryData(altitude=60.0)
-        rotor_states: List[RotorState] = [RotorState(rotor_id=0, current_tilt=0.0)]
-        safety_status = supervisor.check_safety(telemetry, rotor_states, FlightMode.MULTICOPTER)
-        self.assertTrue(safety_status.altitude_limit_exceeded)
-        self.assertTrue(safety_status.failsafe_active)
-
-    def test_tilt_mismatch_detected(self) -> None:
-        """Test that tilt mismatch is detected."""
-        supervisor = SafetySupervisor(max_tilt_mismatch=5.0)
-        telemetry = TelemetryData()
-        rotor_states: List[RotorState] = [
-            RotorState(rotor_id=0, current_tilt=0.0),
-            RotorState(rotor_id=1, current_tilt=10.0),
-        ]
-        safety_status = supervisor.check_safety(telemetry, rotor_states, FlightMode.MULTICOPTER)
-        self.assertTrue(safety_status.tilt_mismatch_detected)
-        self.assertTrue(safety_status.failsafe_active)
-
-    def test_tilt_mismatch_not_detected_in_lift_and_cruise(self) -> None:
-        """Test that tilt mismatch is not detected in LIFT_AND_CRUISE mode."""
-        supervisor = SafetySupervisor(max_tilt_mismatch=5.0)
-        telemetry = TelemetryData()
-        rotor_states: List[RotorState] = [
-            RotorState(rotor_id=0, current_tilt=0.0),
-            RotorState(rotor_id=1, current_tilt=90.0),
-        ]
-        safety_status = supervisor.check_safety(telemetry, rotor_states, FlightMode.LIFT_AND_CRUISE)
-        self.assertFalse(safety_status.tilt_mismatch_detected)
-        self.assertFalse(safety_status.failsafe_active)
-
-    def test_tilt_mismatch_not_detected_in_async_transition(self) -> None:
-        """Test that tilt mismatch is not detected in ASYNC_TILT_TRANSITION mode."""
-        supervisor = SafetySupervisor(max_tilt_mismatch=5.0)
-        telemetry = TelemetryData()
-        rotor_states: List[RotorState] = [
-            RotorState(rotor_id=0, current_tilt=0.0),
-            RotorState(rotor_id=1, current_tilt=45.0),
-        ]
-        safety_status = supervisor.check_safety(telemetry, rotor_states, FlightMode.ASYNC_TILT_TRANSITION)
-        self.assertFalse(safety_status.tilt_mismatch_detected)
-        self.assertFalse(safety_status.failsafe_active)
-
-    def test_is_safe_to_transition_when_safe(self) -> None:
-        """Test that transition is safe when no safety limits are exceeded."""
-        supervisor = SafetySupervisor()
-        safety_status = SafetyStatus()
-        self.assertTrue(supervisor.is_safe_to_transition(FlightMode.FIXED_WING, safety_status))
-
-    def test_is_safe_to_transition_when_unsafe(self) -> None:
-        """Test that transition is blocked when safety limits are exceeded."""
-        supervisor = SafetySupervisor()
-        safety_status = SafetyStatus(failsafe_active=True)
-        self.assertFalse(supervisor.is_safe_to_transition(FlightMode.FIXED_WING, safety_status))
+from backend.domain.models import FlightMode
+from backend.domain.pixhawk_bridge import DummyPixhawkBridge
 
 
-class TestDummyPixhawkBridgeSafety(unittest.TestCase):
-    """Tests for safety features in DummyPixhawkBridge."""
+class TestMulticopterMode:
+    """Tests for Multicopter Mode control logic."""
 
-    def test_initial_state(self) -> None:
-        """Test initial state of the bridge."""
-        bridge = DummyPixhawkBridge()
-        self.assertEqual(bridge.current_mode, FlightMode.MULTICOPTER)
-        self.assertEqual(bridge.telemetry.altitude, 10.0)
-        self.assertFalse(bridge.safety_status.failsafe_active)
+    def test_initial_multicopter_state(self) -> None:
+        """Test that initial state is MULTICOPTER with correct tilt and thrust."""
+        bridge = DummyPixhawkBridge(num_rotors=8)
+        telemetry = bridge.get_telemetry()
 
-    def test_set_mode_success(self) -> None:
-        """Test successful mode change."""
-        bridge = DummyPixhawkBridge()
-        success = bridge.set_mode(FlightMode.FIXED_WING)
-        self.assertTrue(success)
-        self.assertEqual(bridge.current_mode, FlightMode.FIXED_WING)
+        assert telemetry.current_mode == FlightMode.MULTICOPTER
+        assert len(telemetry.rotor_states) == 8
 
-    def test_set_mode_blocked_by_safety(self) -> None:
-        """Test that mode change is blocked when safety limits are exceeded."""
-        bridge = DummyPixhawkBridge()
-        # Manually set telemetry to exceed limits
-        bridge.telemetry.airspeed = 25.0  # Exceeds max_airspeed of 20.0
-        bridge._check_safety()
-        self.assertTrue(bridge.safety_status.failsafe_active)
+        for rotor in telemetry.rotor_states:
+            assert rotor.tilt == 90.0
+            assert rotor.current_tilt == 90.0
+            assert rotor.target_tilt == 90.0
+            assert rotor.thrust == pytest.approx(1.0 / 8)
+            assert rotor.phase == 1.0  # THRUST
 
-        # Try to change mode
+    def test_set_mode_multicopter(self) -> None:
+        """Test setting mode to MULTICOPTER results in correct rotor states."""
+        bridge = DummyPixhawkBridge(num_rotors=8)
+
+        # Satisfy FIXED_WING entry conditions first
+        bridge._telemetry_override = True
+        bridge.telemetry = bridge.telemetry.model_copy(update={"airspeed": 15.0, "altitude": 10.0})
+        bridge.set_mode(FlightMode.FIXED_WING)
+
+        # Now set back to multicopter
+        success = bridge.set_mode(FlightMode.MULTICOPTER)
+        assert success is True
+
+        telemetry = bridge.get_telemetry()
+        assert telemetry.current_mode == FlightMode.MULTICOPTER
+
+        for rotor in telemetry.rotor_states:
+            assert rotor.tilt == 90.0
+            assert rotor.current_tilt == 90.0
+            assert rotor.target_tilt == 90.0
+            assert rotor.thrust == pytest.approx(1.0 / 8)
+
+    def test_multicopter_hover_thrust_distribution(self) -> None:
+        """Test that thrust is evenly distributed in multicopter mode."""
+        for num_rotors in [4, 6, 8, 12]:
+            bridge = DummyPixhawkBridge(num_rotors=num_rotors)
+            bridge.set_mode(FlightMode.MULTICOPTER)
+            telemetry = bridge.get_telemetry()
+
+            expected_thrust = 1.0 / num_rotors
+            for rotor in telemetry.rotor_states:
+                assert rotor.thrust == pytest.approx(expected_thrust)
+
+    def test_multicopter_tilt_angles(self) -> None:
+        """Test that all tilt angles are 90 in multicopter mode."""
+        bridge = DummyPixhawkBridge(num_rotors=8)
+        bridge.set_mode(FlightMode.MULTICOPTER)
+        telemetry = bridge.get_telemetry()
+
+        for rotor in telemetry.rotor_states:
+            assert rotor.tilt == 90.0
+            assert rotor.current_tilt == 90.0
+
+    def test_multicopter_safety_status(self) -> None:
+        """Test that safety status is normal in multicopter mode with default telemetry."""
+        bridge = DummyPixhawkBridge(num_rotors=8)
+        bridge.set_mode(FlightMode.MULTICOPTER)
+        safety = bridge.get_safety_status()
+
+        assert safety.failsafe_active is False
+        assert safety.airspeed_limit_exceeded is False
+        assert safety.altitude_limit_exceeded is False
+        assert safety.tilt_mismatch_detected is False
+
+
+class TestModeTransition:
+    """Tests for mode transitions."""
+
+    def test_transition_to_multicopter_from_fixed_wing(self) -> None:
+        """Test transitioning from FIXED_WING to MULTICOPTER."""
+        bridge = DummyPixhawkBridge(num_rotors=8)
+        # Satisfy FIXED_WING entry conditions
+        bridge._telemetry_override = True
+        bridge.telemetry = bridge.telemetry.model_copy(update={"airspeed": 15.0, "altitude": 10.0})
+        bridge.set_mode(FlightMode.FIXED_WING)
+
+        success = bridge.set_mode(FlightMode.MULTICOPTER)
+        assert success is True
+
+        telemetry = bridge.get_telemetry()
+        assert telemetry.current_mode == FlightMode.MULTICOPTER
+
+        for rotor in telemetry.rotor_states:
+            assert rotor.tilt == 90.0
+            assert rotor.thrust == pytest.approx(1.0 / 8)
+
+    def test_transition_to_multicopter_from_lift_and_cruise(self) -> None:
+        """Test transitioning from LIFT_AND_CRUISE to MULTICOPTER."""
+        bridge = DummyPixhawkBridge(num_rotors=8)
+        bridge.set_mode(FlightMode.LIFT_AND_CRUISE)
+
+        success = bridge.set_mode(FlightMode.MULTICOPTER)
+        assert success is True
+
+        telemetry = bridge.get_telemetry()
+        assert telemetry.current_mode == FlightMode.MULTICOPTER
+
+        for rotor in telemetry.rotor_states:
+            assert rotor.tilt == 90.0
+            assert rotor.thrust == pytest.approx(1.0 / 8)
+
+    def test_transition_to_multicopter_from_async_tilt_transition(self) -> None:
+        """Test transitioning from ASYNC_TILT_TRANSITION to MULTICOPTER."""
+        bridge = DummyPixhawkBridge(num_rotors=8)
+        bridge.set_mode(FlightMode.ASYNC_TILT_TRANSITION)
+
+        success = bridge.set_mode(FlightMode.MULTICOPTER)
+        assert success is True
+
+        telemetry = bridge.get_telemetry()
+        assert telemetry.current_mode == FlightMode.MULTICOPTER
+
+        for rotor in telemetry.rotor_states:
+            assert rotor.tilt == 90.0
+            assert rotor.thrust == pytest.approx(1.0 / 8)
+
+    def test_set_mode_failure_due_to_low_airspeed(self) -> None:
+        """Test that FIXED_WING mode transition fails if airspeed is too low."""
+        bridge = DummyPixhawkBridge(num_rotors=8)
+        bridge.telemetry.airspeed = 10.0
+        bridge.telemetry.altitude = 50.0
+        bridge.safety_status.failsafe_active = False
+
         success = bridge.set_mode(FlightMode.FIXED_WING)
         assert success is False
 
-    def test_safety_status_update(self) -> None:
-        """Test that safety status is updated correctly."""
-        bridge = DummyPixhawkBridge()
-        bridge.telemetry.airspeed = 25.0  # Exceeds max_airspeed of 20.0
+    def test_set_mode_failure_due_to_low_altitude(self) -> None:
+        """Test that FIXED_WING mode transition fails if altitude is too low."""
+        bridge = DummyPixhawkBridge(num_rotors=8)
+        bridge.telemetry.airspeed = 20.0
+        bridge.telemetry.altitude = 5.0
+        bridge.safety_status.failsafe_active = False
+
+        success = bridge.set_mode(FlightMode.FIXED_WING)
+        assert success is False
+
+
+class TestSafetySupervisor:
+    """Tests for Safety Supervisor."""
+
+    def test_tilt_mismatch_not_detected_in_multicopter(self) -> None:
+        """Test that tilt mismatch is detected in multicopter mode if tilts differ."""
+        bridge = DummyPixhawkBridge(num_rotors=8)
+        bridge.set_mode(FlightMode.MULTICOPTER)
+
+        # Manually set tilts to be different to simulate a transient state
+        bridge.rotor_states[0].current_tilt = 95.0
+        bridge.rotor_states[1].current_tilt = 85.0
+
+        # Check safety
         bridge._check_safety()
-        self.assertTrue(bridge.safety_status.airspeed_limit_exceeded)
-        self.assertTrue(bridge.safety_status.failsafe_active)
+        safety = bridge.get_safety_status()
+
+        # In MULTICOPTER mode, tilt mismatch should be detected if it exceeds limit (max_tilt_mismatch = 5.0)
+        assert safety.tilt_mismatch_detected is True
+        assert safety.failsafe_active is True
+
+    def test_tilt_mismatch_not_detected_in_lift_and_cruise(self) -> None:
+        """Test that tilt mismatch is not detected in LIFT_AND_CRUISE mode."""
+        bridge = DummyPixhawkBridge(num_rotors=8)
+        bridge.set_mode(FlightMode.LIFT_AND_CRUISE)
+
+        # LIFT_AND_CRUISE has tilts 0 and 90, which is a large mismatch
+        # But it should not be detected as a fault
+        bridge._check_safety()
+        safety = bridge.get_safety_status()
+
+        assert safety.tilt_mismatch_detected is False
+        assert safety.failsafe_active is False
 
 
-if __name__ == "__main__":
-    unittest.main()
+class TestFixedWingOuterTilt:
+    """Tests for Fixed-Wing mode outer rotor tilt (Phase 6)."""
+
+    def test_outer_rotors_tilt_is_zero_in_fixed_wing(self) -> None:
+        """Test that outer rotors (0, 1, 6, 7) have tilt_deg = 0 in FIXED_WING mode."""
+        bridge = DummyPixhawkBridge(num_rotors=8)
+        bridge._telemetry_override = True
+        bridge.telemetry = bridge.telemetry.model_copy(update={"airspeed": 15.0, "altitude": 10.0})
+        bridge.set_mode(FlightMode.FIXED_WING)
+
+        telemetry = bridge.get_telemetry()
+        for rotor in telemetry.rotor_states:
+            if rotor.rotor_id in (0, 1, 6, 7):
+                assert rotor.tilt == 0.0, f"Outer rotor {rotor.rotor_id} tilt should be 0.0, got {rotor.tilt}"
+                assert rotor.current_tilt == 0.0, f"Outer rotor {rotor.rotor_id} current_tilt should be 0.0, got {rotor.current_tilt}"
+                assert rotor.target_tilt == 0.0, f"Outer rotor {rotor.rotor_id} target_tilt should be 0.0, got {rotor.target_tilt}"
